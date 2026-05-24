@@ -1,0 +1,192 @@
+app:
+  description: "Report Composer Agent — aggregates outputs from all 4 analysis agents and generates a structured Markdown business report with executive summary"
+  icon: "📊"
+  icon_background: "#F3E5F5"
+  mode: workflow
+  name: "05 - Report Composer Agent"
+  use_icon_as_answer_icon: true
+
+kind: app
+version: 0.3.1
+
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - {id: deepseek_api_key, name: deepseek_api_key, value: "{{DEEPSEEK_API_KEY}}"}
+
+  graph:
+    edges:
+      - {id: s2v, source: start, target: code_aggregate, sourceHandle: source, targetHandle: target}
+      - {id: v2e, source: code_aggregate, target: llm_exec_summary, sourceHandle: source, targetHandle: target}
+      - {id: e2f, source: llm_exec_summary, target: llm_full_report, sourceHandle: source, targetHandle: target}
+      - {id: f2c, source: llm_full_report, target: code_format_final, sourceHandle: source, targetHandle: target}
+      - {id: c2end, source: code_format_final, target: end, sourceHandle: source, targetHandle: target}
+
+    nodes:
+      - id: start
+        type: start
+        title: "Input: Agent Outputs"
+        position: {x: 80, y: 100}
+        data:
+          type: start
+          variables:
+            - {variable: dataset_name, type: text-input, label: "Dataset Name", required: true}
+            - {variable: profiler_summary, type: paragraph, label: "Profiler Output (JSON)", required: true}
+            - {variable: rfm_summary, type: paragraph, label: "RFM Output (JSON)", required: true}
+            - {variable: abc_summary, type: paragraph, label: "ABC Output (JSON)", required: true}
+            - {variable: anomaly_summary, type: paragraph, label: "Anomaly Output (JSON)", required: true}
+
+      - id: code_aggregate
+        type: code
+        title: "Aggregate All Agent Outputs"
+        position: {x: 340, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            from datetime import datetime
+
+            def main(dataset_name, profiler_summary, rfm_summary, abc_summary, anomaly_summary):
+                # Extract text reports from each agent
+                def extract_report(raw):
+                    try:
+                        obj = json.loads(raw)
+                        return obj.get("report", obj.get("profiler_report",
+                               obj.get("rfm_report", obj.get("abc_report",
+                               obj.get("anomaly_report", str(obj))))))
+                    except:
+                        return str(raw)
+
+                profiler_text = extract_report(profiler_summary)
+                rfm_text = extract_report(rfm_summary)
+                abc_text = extract_report(abc_summary)
+                anomaly_text = extract_report(anomaly_summary)
+
+                return {
+                    "dataset_name": dataset_name,
+                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "profiler_text": profiler_text,
+                    "rfm_text": rfm_text,
+                    "abc_text": abc_text,
+                    "anomaly_text": anomaly_text,
+                    "all_agents_completed": True,
+                }
+
+      - id: llm_exec_summary
+        type: llm
+        title: "LLM: Generate Executive Summary"
+        position: {x: 600, y: 100}
+        data:
+          type: llm
+          model:
+            provider: "deepseek"
+            name: "deepseek-chat"
+            mode: chat
+            completion_params: {temperature: 0.4, max_tokens: 1024}
+          prompt_template: |
+            You are a business intelligence director. Write a 5-6 sentence Executive Summary based on the following analysis results.
+
+            **Dataset**: {{#code_aggregate.dataset_name#}}
+
+            **Data Profiling**: {{#code_aggregate.profiler_text#}}
+            **RFM Segmentation**: {{#code_aggregate.rfm_text#}}
+            **Product ABC**: {{#code_aggregate.abc_text#}}
+            **Anomaly Detection**: {{#code_aggregate.anomaly_text#}}
+
+            The Executive Summary should cover:
+            1. Overall business health (revenue scale, order volume)
+            2. User segment highlights (best/worst performing)
+            3. Product performance highlights
+            4. Key risk or anomaly findings
+            5. Top 1-2 recommended actions
+
+            Be concise and data-driven. Every claim should reference specific numbers.
+          context: ""
+          vision: {enabled: false}
+
+      - id: llm_full_report
+        type: llm
+        title: "LLM: Compose Full Report"
+        position: {x: 860, y: 100}
+        data:
+          type: llm
+          model:
+            provider: "deepseek"
+            name: "deepseek-chat"
+            mode: chat
+            completion_params: {temperature: 0.4, max_tokens: 4096}
+          prompt_template: |
+            You are a senior data analyst writing a formal business analysis report. Compose a complete Markdown report.
+
+            **Report Title**: E-commerce Analysis Report: {{#code_aggregate.dataset_name#}}
+            **Generated**: {{#code_aggregate.generated_at#}}
+
+            **Executive Summary (already written)**:
+            {{#llm_exec_summary.text#}}
+
+            **Data Profiling Details**:
+            {{#code_aggregate.profiler_text#}}
+
+            **RFM Segmentation Details**:
+            {{#code_aggregate.rfm_text#}}
+
+            **Product ABC Classification Details**:
+            {{#code_aggregate.abc_text#}}
+
+            **Anomaly Detection Details**:
+            {{#code_aggregate.anomaly_text#}}
+
+            Structure the report as:
+            # E-commerce Analysis Report: {{#code_aggregate.dataset_name#}}
+            *Generated: {{#code_aggregate.generated_at#}}*
+
+            ## Executive Summary
+            [Use the executive summary above]
+
+            ## 1. Data Overview
+            [Key stats from profiling]
+
+            ## 2. Customer Segmentation (RFM Analysis)
+            [Segment profiles with recommendations per segment]
+
+            ## 3. Product Performance (ABC Analysis)
+            [Category tiers with strategy recommendations]
+
+            ## 4. Anomaly Analysis
+            [Findings, root cause hypotheses, actions]
+
+            ## 5. Recommendations
+            [Top 5 prioritized business recommendations with expected impact]
+
+            Use Markdown formatting: tables, bold for key numbers. Be specific with figures.
+          context: ""
+          vision: {enabled: false}
+
+      - id: code_format_final
+        type: code
+        title: "Format Final Output"
+        position: {x: 1120, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            def main(exec_summary: str, full_report: str, dataset_name: str):
+                return {
+                    "executive_summary": exec_summary,
+                    "report_markdown": full_report,
+                    "dataset_name": dataset_name,
+                    "status": "completed",
+                    "agent": "Report Composer"
+                }
+
+      - id: end
+        type: end
+        title: "Output: Final Report"
+        position: {x: 1380, y: 100}
+        data:
+          type: end
+          outputs:
+            - {variable: executive_summary, type: string}
+            - {variable: report_markdown, type: string}
+            - {variable: status, type: string}

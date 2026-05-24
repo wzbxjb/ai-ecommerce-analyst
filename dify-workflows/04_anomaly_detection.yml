@@ -1,0 +1,157 @@
+app:
+  description: "Anomaly Detection Agent — flags outliers using IQR method, groups anomalies by category, generates root cause hypotheses"
+  icon: "⚠️"
+  icon_background: "#FFEBEE"
+  mode: workflow
+  name: "04 - Anomaly Detection Agent"
+  use_icon_as_answer_icon: true
+
+kind: app
+version: 0.3.1
+
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - {id: deepseek_api_key, name: deepseek_api_key, value: "{{DEEPSEEK_API_KEY}}"}
+
+  graph:
+    edges:
+      - {id: s2v, source: start, target: validate_anomaly, sourceHandle: source, targetHandle: target}
+      - {id: v2c, source: validate_anomaly, target: code_group_anomalies, sourceHandle: source, targetHandle: target}
+      - {id: c2l, source: code_group_anomalies, target: llm_anomaly_insights, sourceHandle: source, targetHandle: target}
+      - {id: l2f, source: llm_anomaly_insights, target: code_format_output, sourceHandle: source, targetHandle: target}
+      - {id: f2e, source: code_format_output, target: end, sourceHandle: source, targetHandle: target}
+
+    nodes:
+      - id: start
+        type: start
+        title: "Input: Anomaly Data"
+        position: {x: 80, y: 100}
+        data:
+          type: start
+          variables:
+            - {variable: anomaly_data, type: paragraph, label: "Anomaly Records (JSON)", required: true}
+            - {variable: total_rows, type: number, label: "Total Rows in Dataset", required: true}
+            - {variable: column_analyzed, type: text-input, label: "Column Analyzed for Anomalies", required: true}
+
+      - id: validate_anomaly
+        type: code
+        title: "Parse Anomaly Records"
+        position: {x: 340, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            def main(anomaly_data: str, total_rows: int, column_analyzed: str):
+                records = json.loads(anomaly_data)
+                n_anomalies = len(records)
+                pct = round(n_anomalies / total_rows * 100, 2) if total_rows > 0 else 0
+
+                # Get the anomaly values
+                values = []
+                for r in records:
+                    val = r.get(column_analyzed, 0)
+                    try:
+                        values.append(float(val))
+                    except (ValueError, TypeError):
+                        pass
+
+                summary = {
+                    "total_rows": total_rows,
+                    "anomaly_count": n_anomalies,
+                    "anomaly_pct": f"{pct}%",
+                    "column": column_analyzed,
+                    "value_range": f"{min(values):.2f} - {max(values):.2f}" if values else "N/A",
+                    "reasons": list(set(r.get("anomaly_reason", "unknown") for r in records[:50])),
+                }
+
+                return {
+                    "anomaly_count": n_anomalies,
+                    "anomaly_pct": pct,
+                    "summary_json": json.dumps(summary, ensure_ascii=False),
+                    "samples_json": json.dumps(records[:30], ensure_ascii=False),
+                }
+
+      - id: code_group_anomalies
+        type: code
+        title: "Group Anomalies by Category"
+        position: {x: 600, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            from collections import Counter
+            def main(anomaly_data: str):
+                records = json.loads(anomaly_data)
+
+                # Try to group by category-like columns
+                group_cols = ["category", "product_category", "品类", "channel", "sales_rep"]
+                groupings = {}
+                for col in group_cols:
+                    if col in records[0] if records else "":
+                        counter = Counter(r.get(col, "unknown") for r in records)
+                        groupings[col] = dict(counter.most_common(10))
+
+                return {
+                    "groupings_json": json.dumps(groupings, ensure_ascii=False),
+                }
+
+      - id: llm_anomaly_insights
+        type: llm
+        title: "LLM: Anomaly Root Cause Analysis"
+        position: {x: 860, y: 100}
+        data:
+          type: llm
+          model:
+            provider: "deepseek"
+            name: "deepseek-chat"
+            mode: chat
+            completion_params: {temperature: 0.3, max_tokens: 2048}
+          prompt_template: |
+            You are a data quality and fraud detection specialist. Analyze the anomaly detection results.
+
+            **Dataset Size**: {{#start.total_rows#}} rows
+            **Column Analyzed**: {{#start.column_analyzed#}}
+            **Anomalies Found**: {{#validate_anomaly.anomaly_count#}} ({{#validate_anomaly.anomaly_pct#}}%)
+
+            **Summary**: {{#validate_anomaly.summary_json#}}
+            **Category Groupings**: {{#code_group_anomalies.groupings_json#}}
+            **Sample Anomalies** (first 30): {{#validate_anomaly.samples_json#}}
+
+            Please provide:
+            1. **Severity Assessment**: Is this anomaly rate concerning? (benchmark: >2% = investigate, >5% = critical)
+            2. **Pattern Analysis**: Any patterns in the category groupings?
+            3. **Root Cause Hypotheses**: Top 3 possible explanations (data entry errors, bulk/B2B orders, fraud, pricing errors, etc.)
+            4. **Recommended Actions**: Concrete next steps for the business team
+          context: ""
+          vision: {enabled: false}
+
+      - id: code_format_output
+        type: code
+        title: "Format Anomaly Output"
+        position: {x: 1120, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            def main(llm_output: str, summary_json: str):
+                return {
+                    "anomaly_report": llm_output,
+                    "anomaly_summary": summary_json,
+                    "status": "completed",
+                    "agent": "Anomaly Detection"
+                }
+
+      - id: end
+        type: end
+        title: "Output: Anomaly Report"
+        position: {x: 1380, y: 100}
+        data:
+          type: end
+          outputs:
+            - {variable: anomaly_report, type: string}
+            - {variable: anomaly_summary, type: string}
+            - {variable: status, type: string}
+            - {variable: agent, type: string}

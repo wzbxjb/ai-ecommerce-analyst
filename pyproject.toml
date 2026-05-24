@@ -1,0 +1,15 @@
+[project]
+name = "ai-ecommerce-analyst"
+version = "1.0.0"
+description = "AI驱动的电商数据分析多智能体系统 — 上传CSV，5个Agent协作，3分钟输出结构化业务报告"
+authors = [{name = "王哲", email = "1762166097@qq.com"}]
+requires-python = ">=3.10"
+license = {text = "MIT"}
+
+[tool.pytest.ini_options]
+testpaths = ["app/tests"]
+pythonpath = ["."]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "integration: marks tests as integration tests",
+]

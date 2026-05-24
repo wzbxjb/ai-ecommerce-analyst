@@ -1,0 +1,178 @@
+app:
+  description: "RFM Segmentation Agent — computes Recency/Frequency/Monetary scores and clusters users into segments"
+  icon: "👥"
+  icon_background: "#E8F5E9"
+  mode: workflow
+  name: "02 - RFM Segmentation Agent"
+  use_icon_as_answer_icon: true
+
+kind: app
+version: 0.3.1
+
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - id: deepseek_api_key
+      name: deepseek_api_key
+      value: "{{DEEPSEEK_API_KEY}}"
+
+  graph:
+    edges:
+      - {id: s2v, source: start, target: validate_rfm, sourceHandle: source, targetHandle: target}
+      - {id: v2c, source: validate_rfm, target: code_rfm_cluster, sourceHandle: source, targetHandle: target}
+      - {id: c2l, source: code_rfm_cluster, target: llm_rfm_insights, sourceHandle: source, targetHandle: target}
+      - {id: l2f, source: llm_rfm_insights, target: code_format_output, sourceHandle: source, targetHandle: target}
+      - {id: f2e, source: code_format_output, target: end, sourceHandle: source, targetHandle: target}
+
+    nodes:
+      - id: start
+        type: start
+        title: "Input: RFM Data"
+        position: {x: 80, y: 100}
+        data:
+          type: start
+          variables:
+            - {variable: rfm_data, type: paragraph, label: "RFM Data (JSON)", required: true}
+            - {variable: customer_col, type: text-input, label: "Customer Column Name", required: true}
+
+      - id: validate_rfm
+        type: code
+        title: "Parse RFM Data"
+        position: {x: 340, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            def main(rfm_data: str, customer_col: str):
+                records = json.loads(rfm_data)
+                n_customers = len(records)
+                recencies = [r["recency"] for r in records]
+                frequencies = [r["frequency"] for r in records]
+                monies = [r["monetary"] for r in records]
+
+                # Basic stats for LLM prompt
+                summary = {
+                    "total_customers": n_customers,
+                    "recency_range": f"{min(recencies)}-{max(recencies)} days",
+                    "frequency_range": f"{min(frequencies)}-{max(frequencies)} orders",
+                    "monetary_range": f"¥{min(monies):.0f}-¥{max(monies):.0f}",
+                    "avg_recency": f"{sum(recencies)/n_customers:.1f} days",
+                    "avg_frequency": f"{sum(frequencies)/n_customers:.1f} orders",
+                    "avg_monetary": f"¥{sum(monies)/n_customers:.0f}",
+                }
+                return {
+                    "customer_count": n_customers,
+                    "summary_json": json.dumps(summary, ensure_ascii=False),
+                    "data_sample": json.dumps(records[:20], ensure_ascii=False),
+                }
+
+      - id: code_rfm_cluster
+        type: code
+        title: "K-Means RFM Clustering"
+        position: {x: 600, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            from sklearn.preprocessing import StandardScaler
+            from sklearn.cluster import KMeans
+
+            def main(rfm_data: str, customer_col: str):
+                records = json.loads(rfm_data)
+                import pandas as pd
+                df = pd.DataFrame(records)
+
+                # Normalize and cluster
+                X = df[["recency", "frequency", "monetary"]].values
+                scaler = StandardScaler()
+                X_scaled = scaler.fit_transform(X)
+
+                # Invert recency so higher = better (more recent)
+                X_scaled[:, 0] = -X_scaled[:, 0]
+
+                kmeans = KMeans(n_clusters=4, random_state=42, n_init=10)
+                df["cluster"] = kmeans.labels_
+
+                # Label clusters by aggregate score
+                cluster_stats = df.groupby("cluster").agg({
+                    "recency": "mean", "frequency": "mean", "monetary": ["mean", "sum", "count"]
+                }).round(1)
+
+                # Rank clusters: higher frequency+monetary, lower recency = better
+                seg_labels = {}
+                for c in range(4):
+                    avg_r = cluster_stats.loc[c, ("recency", "mean")]
+                    avg_f = cluster_stats.loc[c, ("frequency", "mean")]
+                    avg_m = cluster_stats.loc[c, ("monetary", "mean")]
+                    score = avg_f * avg_m / max(avg_r, 1)
+                    seg_labels[c] = {"avg_recency": avg_r, "avg_frequency": avg_f, "avg_monetary": avg_m, "score": score, "count": int(cluster_stats.loc[c, ("monetary", "count")]), "total_revenue": float(cluster_stats.loc[c, ("monetary", "sum")])}
+
+                # Assign segment names
+                ranked = sorted(seg_labels.items(), key=lambda x: x[1]["score"], reverse=True)
+                names = ["Champion", "Loyal", "At-Risk", "Lost"]
+                final = {}
+                for i, (c, stats) in enumerate(ranked):
+                    stats["segment"] = names[i]
+                    final[str(c)] = stats
+
+                return {
+                    "segments_json": json.dumps(final, ensure_ascii=False),
+                    "n_segments": len(final),
+                }
+
+      - id: llm_rfm_insights
+        type: llm
+        title: "LLM: Generate RFM Insights"
+        position: {x: 860, y: 100}
+        data:
+          type: llm
+          model:
+            provider: "deepseek"
+            name: "deepseek-chat"
+            mode: chat
+            completion_params: {temperature: 0.4, max_tokens: 2048}
+          prompt_template: |
+            You are a CRM analytics expert. Generate a concise RFM segmentation report.
+
+            **Customer Count**: {{#validate_rfm.customer_count#}}
+            **Summary Stats**: {{#validate_rfm.summary_json#}}
+            **Segmentation Results**: {{#code_rfm_cluster.segments_json#}}
+
+            For each segment, provide:
+            1. **Profile**: Who they are (behavior pattern)
+            2. **Business Value**: Revenue contribution and importance
+            3. **Strategy**: 1-2 actionable marketing/retention tactics
+
+            Also provide an **Overall Recommendation** for the business.
+          context: ""
+          vision: {enabled: false}
+
+      - id: code_format_output
+        type: code
+        title: "Format RFM Output"
+        position: {x: 1120, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            def main(llm_output: str, segments_json: str):
+                return {
+                    "rfm_report": llm_output,
+                    "segments_data": segments_json,
+                    "status": "completed",
+                    "agent": "RFM Segmentation"
+                }
+
+      - id: end
+        type: end
+        title: "Output: RFM Report"
+        position: {x: 1380, y: 100}
+        data:
+          type: end
+          outputs:
+            - {variable: rfm_report, type: string}
+            - {variable: segments_data, type: string}
+            - {variable: status, type: string}
+            - {variable: agent, type: string}

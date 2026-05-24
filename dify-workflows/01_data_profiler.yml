@@ -1,0 +1,163 @@
+app:
+  description: "Data Profiler Agent — auto-detects schema, computes summary statistics, identifies data quality issues"
+  icon: "🔍"
+  icon_background: "#E3F2FD"
+  mode: workflow
+  name: "01 - Data Profiler Agent"
+  use_icon_as_answer_icon: true
+
+kind: app
+version: 0.3.1
+
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - id: deepseek_api_key
+      name: deepseek_api_key
+      value: "{{DEEPSEEK_API_KEY}}"
+      description: "DeepSeek API key"
+
+  features:
+    file_upload:
+      enabled: true
+      allowed_file_types: ["csv", "xlsx", "xls"]
+      max_file_size_mb: 50
+
+  graph:
+    edges:
+      - id: start-to-validate
+        source: start
+        target: validate_input
+        sourceHandle: source
+        targetHandle: target
+      - id: validate-to-llm-stats
+        source: validate_input
+        target: llm_stats_analysis
+        sourceHandle: source
+        targetHandle: target
+      - id: llm-stats-to-code-format
+        source: llm_stats_analysis
+        target: code_format_output
+        sourceHandle: source
+        targetHandle: target
+      - id: code-format-to-end
+        source: code_format_output
+        target: end
+        sourceHandle: source
+        targetHandle: target
+
+    nodes:
+      - id: start
+        type: start
+        title: "Input: CSV Data"
+        position: {x: 80, y: 100}
+        data:
+          type: start
+          variables:
+            - variable: dataset_name
+              type: text-input
+              label: "Dataset Name"
+              required: true
+            - variable: schema
+              type: paragraph
+              label: "Schema Profile (JSON)"
+              required: true
+            - variable: numeric_stats
+              type: paragraph
+              label: "Numeric Statistics (JSON)"
+              required: true
+
+      - id: validate_input
+        type: code
+        title: "Validate & Parse JSON"
+        position: {x: 340, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            import json
+            def main(dataset_name: str, schema: str, numeric_stats: str):
+                schema_obj = json.loads(schema)
+                stats_obj = json.loads(numeric_stats)
+
+                # Extract key metrics
+                total_rows = schema_obj.get("total_rows", 0)
+                total_cols = schema_obj.get("total_columns", 0)
+                null_cols = [c["name"] for c in schema_obj.get("columns", []) if c["null_pct"] > 20]
+                numeric_cols = [s["column"] for s in stats_obj]
+
+                return {
+                    "valid": True,
+                    "total_rows": total_rows,
+                    "total_columns": total_cols,
+                    "high_null_columns": null_cols,
+                    "numeric_columns": numeric_cols,
+                    "schema_str": json.dumps(schema_obj, ensure_ascii=False),
+                    "stats_str": json.dumps(stats_obj, ensure_ascii=False),
+                }
+
+      - id: llm_stats_analysis
+        type: llm
+        title: "LLM: Interpret Statistics"
+        position: {x: 600, y: 100}
+        data:
+          type: llm
+          model:
+            provider: "deepseek"
+            name: "deepseek-chat"
+            mode: chat
+            completion_params:
+              temperature: 0.3
+              max_tokens: 2048
+          prompt_template: |
+            You are a senior data analyst. Given the schema and numeric statistics of an e-commerce dataset, write a concise data profiling report.
+
+            **Dataset**: {{#validate_input.dataset_name#}}
+            **Rows**: {{#validate_input.total_rows#}}
+            **Columns**: {{#validate_input.total_columns#}}
+            **High-null columns (>20%)**: {{#validate_input.high_null_columns#}}
+            **Numeric columns found**: {{#validate_input.numeric_columns#}}
+
+            **Schema Details**:
+            {{#validate_input.schema_str#}}
+
+            **Numeric Statistics**:
+            {{#validate_input.stats_str#}}
+
+            Please output:
+            1. **Data Overview**: Key characteristics of the dataset
+            2. **Column Analysis**: What each numeric column tells us
+            3. **Data Quality Flags**: Potential issues (missing values, skewness, outliers)
+            4. **Recommended Next Steps**: What analyses would be most valuable
+          context: ""
+          vision:
+            enabled: false
+
+      - id: code_format_output
+        type: code
+        title: "Format Profiler Output"
+        position: {x: 860, y: 100}
+        data:
+          type: code
+          code_language: python3
+          code: |
+            def main(llm_output: str):
+                return {
+                    "profiler_report": llm_output,
+                    "status": "completed",
+                    "agent": "Data Profiler"
+                }
+
+      - id: end
+        type: end
+        title: "Output: Profile Report"
+        position: {x: 1120, y: 100}
+        data:
+          type: end
+          outputs:
+            - variable: profiler_report
+              type: string
+            - variable: status
+              type: string
+            - variable: agent
+              type: string

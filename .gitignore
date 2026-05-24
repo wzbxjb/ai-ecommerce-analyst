@@ -1,0 +1,28 @@
+# Data & exports
+sample-data/*.csv
+exports/*
+!sample-data/.gitkeep
+
+# Environment
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dify
+dify-workflows/imported/
+
+# Docker volumes
+docker-volumes/
