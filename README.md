@@ -9,7 +9,7 @@
 [![Docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker)](https://www.docker.com/)
 [![Tests](https://img.shields.io/badge/tests-29%20passed-brightgreen)]()
 
-**作者：王哲 (Wang Zhe)** | 江西财经大学电子商务 2026届 | UIUC MSIM-Data Science 2028届
+作者：wzbxjb UIUC Data Science 
 
 ---
 
